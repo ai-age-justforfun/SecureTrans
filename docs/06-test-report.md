@@ -756,3 +756,23 @@
 
 **说明**：镜像由 GitHub 云端 `docker build`（`infra/docker/Dockerfile.run`）产出，源码与 tag `v2.7.7` 一致，
 不再使用 v2.7.6 的"旧镜像 + `podman cp` 热更"形态，镜像 tag 与代码版本首次正式对齐（ADR-058）。
+
+
+## v2.7.8 发布与生产部署记录（2026-12-17 10:12 CST）
+
+| 项 | 结果 |
+|----|------|
+| 代码 | `36d8da4`（调度器修复 + 组 29 + 文档同步），tag `v2.7.8` |
+| GitHub CI-TDD | main run `49956953749` **success**；tag run `49956975248` **success** |
+| GitHub RELEASE | run `49956975267` **success**，Release id `485729705`，资产 **7/7**（`securetrans-2.7.8-image.tar.gz` 60,918,971B） |
+| GitHub CD-SIM | run `49957071743` **success** |
+| 资产校验 | 本地回读 sha256 与 Release `.sha256` 一致；生产 `sha256sum -c` OK（镜像 sha256 `35c2a2cad69d88830cb8a60e0d62f4f1f04d0d499cfe73c6e2fbfa821f5f935e`） |
+| 生产 dryrun | v2.7.8 镜像一次性容器 `--user 973:972`，沙箱 `/tmp/st_sched_dryrun`（不挂载生产 `/data` `/nas`）：uid/gid=973:972、`sandbox_ok=true`；调度器启动（job id `cleanup_abandoned_temp` / `cleanup_expired_files`，均经包装）；线程内直调原函数复现 `RuntimeError`；线程内跑调度器注册任务：归档 2 单 + 审计 2 条 + os.rename 到 archive + 未过期单不动；未提交残留删 1 留新鲜；归档文件属主 `973:972`；第二次抢锁被拒；`ok=true` exit 0 |
+| 生产镜像 | `podman load` → `ghcr.io/ai-age-justforfun/securetrans:2.7.8` → retag `localhost/securetrans:v2.7.8`（ID `e4c4709cfba4`，174MB） |
+| 生产容器 | `securetrans-docker` 重建（`--env-file`、`TZ=Asia/Shanghai`、`SECURETRANS_DATA=/data`、`NAS_ROOT=/nas`、`PATH=/venv/bin:...`、`--user 973:972`、`unless-stopped`）；回滚镜像 `localhost/securetrans:v2.7.7` 保留 |
+| 调度器日志 | 启动时一个 worker：`Scheduler started` + `定时任务已启动：每天凌晨 2 点清理过期文件与未提交临时文件`；另一个 worker：`定时任务跳过：本进程未取得调度器文件锁（其他 worker 已持有，单实例运行）`；`/data/.scheduler.lock` 存在（securetrans:972） |
+| 生产健康 | `version=v2.7.8 / stage=release / envRole=prod / status=ok / time=2026-12-17 10:12:42`；容器 `date` = `Thu Dec 17 10:12:42 CST 2026` |
+| 生产冒烟 | **11/11 通过，exit 0**（含计数门禁 `==10`） |
+| 待观察 | 次日 02:00/02:10 自动执行：日志“超时清理完成 / 未提交临时目录清理完成”，审计 `system_archive_expired` 增量（预计 372 单），`/nas/staging` 33 个未提交残留清零 |
+| Gitea 同步 | 开发机到 Gitea `10.30.50.39:3000` TCP 探测不可达；`v2.7.8` 提交/tag 与 Release 资产同步待 Gitea 可达后补（含上次 `138a8d1` 及 v2.7.7 网关资产替换） |
+| 宿主 NTP | `/etc/chrony.conf` 由 `192.168.32.7` 改为 `10.10.30.7`（备份 `.bak-20261217`），`chronyc makestep` 后 synchronized=yes、offset ~0.00004s |
