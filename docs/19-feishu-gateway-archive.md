@@ -120,3 +120,51 @@
 **升级复盘用的执行清单（与本次 dryrun 同口径）**：隔离实例 18090（独立 venv、`127.0.0.1`）→ 装新版 + 全量重锁 → 鉴权四路径（401/401/400/400）→ 上游不可达 502 → 真实投递 1 条（`message_id` + 部门补全）→ `pip freeze`/单元 sha256 对照 → 重打 venv 快照 → 更新 `docs/19`、`ENVIRONMENT.md`、Gitea Release 归档并回读校验。
 
 **为什么现在不升**：新版能力（webhook/WebSocket/ISV/OAuth）我们一个都没用；`im.v1.message.create` 面无变化，升级只增加“重打 30MB venv 快照 + 重新归档”的工作量与风险。观察期内稳定优先，版本可复现性已由锁定文件 + venv 快照保证。
+
+---
+
+## 9. 生产 ↔ 网关 ↔ 文档：信息对齐（2026-12-17）
+
+### 9.1 配置三方对照（生产 `.env` ↔ 生产 DB `feishu_config` ↔ 网关 `.env`）
+
+| 配置项 | 生产 `.env` | 生产 DB `feishu_config` | 网关 `.env` / 生效值 | 结论 |
+|------|------|------|------|------|
+| 开关 | `FEISHU_NOTIFY_ENABLED=true` | `feishu_enabled=true`（source=db） | — | 一致 |
+| 网关主机 | `10.10.30.114` | `feishu_gateway_host=10.10.30.114` | `NOTIFY_BIND=10.10.30.114` | 一致 |
+| 端口 | `8090` | `feishu_gateway_port=8090` | `NOTIFY_PORT=8090` | 一致 |
+| 路径 | `/notify` | `feishu_gateway_path=/notify` | — | 一致 |
+| 完整 URL | `http://10.10.30.114:8090/notify` | `feishu_gateway_url=同左` | — | 一致 |
+| 预共享 token | `FEISHU_NOTIFY_TOKEN` len=42 sha16 `d02b7125ddff5002` | 同值（source=env，继承 .env） | len=42 sha16 `d02b7125ddff5002` | 一致 |
+| 超时 | `FEISHU_NOTIFY_TIMEOUT=10` | `feishu_timeout=10.0` | —（网关不设超时） | 一致 |
+| App ID | `cli_ab83ecc5a1f81d0e` | `feishu_app_id=同左` | `FEISHU_APP_ID=同左` | 一致 |
+| 入口 URL | `http://10.10.30.8:8000` | `feishu_app_url=同左` | `SECURETRANS_APP_URL=同左` | 一致 |
+| App Secret | 不存（设计如此） | 不存 | `FEISHU_APP_SECRET` len=32 sha16 `8d49d926076fc512` | 仅网关持有 |
+
+网关 `.env` 其余键：`NOTIFY_DATA_DIR=/var/lib/securetrans-notify`、`NOTIFY_MAX_RECIPIENTS=20`、`NOTIFY_ALLOW_CIDRS=10.10.30.8/32`（与 `/health` 回显一致）。
+
+### 9.2 网关主机事实（2026-12-17 实测）
+
+| 项 | 实测 |
+|------|------|
+| 主机 / IP | `feishu-sdk-server-securetrans` / `10.10.30.114`（ens35） |
+| OS / 内核 | Rocky Linux 8.10 / `4.18.0-553.el8_10.x86_64` |
+| Python | venv 3.11.7（系统 python3 3.6.8，服务只用 venv）；关键包 lark-oapi 1.7.3 / fastapi 0.141.1 / uvicorn 0.53.0 / httpx 0.28.1 / pydantic 2.13.5 |
+| systemd | `securetrans-notify` active(running) since 2026-11-27 23:32:32 CST，NRestarts=0 |
+| 监听 | `10.10.30.114:8090`（唯一业务监听）+ sshd:22；**8080 无监听** |
+| 代码 / 单元 sha256 | `notify_app.py` `587a474d…c244`（20089B）；service `168a1784…5f9` |
+| `/health` | ok / 0.2.2 / app_configured=true / app_id_masked=`cli_ab****1d0e` / token_configured=true / contact_readable=true / allow_cidrs=`["10.10.30.8/32"]` |
+| 出网 | `open.feishu.cn:443` TCP 0.02s |
+| 审计 | `notify.jsonl` 60,691B，累计 100 条全成功，最后一条 2026-12-16 11:01:44 |
+| 历史遗留 | `/opt/feishu-cicd` 目录仍在（仅文件留存，无服务、8080 无监听）；ADR-052 落点中“通知服务独立于 CICD 的 8080”为当时事实，现状以本节为准 |
+
+### 9.3 本轮对齐修正的文档过时点
+
+- `infra/feishu-gateway/README.md`：删去“与 CICD 的 feishu-api:8080 完全分离”与“venv 复制自 /opt/feishu-cicd/venv”的现行描述（改为独立 venv/独立服务）；`/health` 示例版本 0.1.0→0.2.2；Token 轮换键名 `NOTIFY_TOKEN`→`FEISHU_NOTIFY_TOKEN`。
+- `infra/feishu-gateway/ENVIRONMENT.md`：新增 §1.1 线上对齐复核。
+- `server_credential.md`（本地不入库）§2 同步：8080 无服务、现行为 8090；代码/venv/数据路径更新为 `/opt/securetrans-notify/*`。
+
+### 9.4 网关归档小包同步（文档对齐后重打）
+
+- 重打产物 `packages/securetrans-feishu-gateway-0.2.2.tar.gz`：**17,108B**，sha256 `243424a9b8b6a32d45d5ec48cbe9dbb6b9f663dba63a776bda5cdf2d161fdbc2`（仅 README.md / ENVIRONMENT.md 文档文本更新，`notify_app.py` / unit / deploy 脚本哈希不变）。
+- 已同步到网关 `/opt/securetrans-notify/archive/`（旧包留 `.bak-20261217`，sha256 `7710badb…f371`），网关侧 sha256sum 回读一致。
+- Gitea Release v2.7.7（id 442）上的同名资产仍为旧包：**2026-12-17 开发机到 `10.30.50.39:3000` 不可达**，待可达后替换资产并回读 sha256（见 §7 旧值 15,424B / `7710badb…f371`）。

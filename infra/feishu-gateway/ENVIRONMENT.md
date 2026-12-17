@@ -24,6 +24,21 @@
 
 `.env` 键集合（值全部脱敏）：`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_NOTIFY_TOKEN`、`NOTIFY_BIND`、`NOTIFY_PORT`、`NOTIFY_DATA_DIR`、`NOTIFY_MAX_RECIPIENTS`、`NOTIFY_ALLOW_CIDRS`、`SECURETRANS_APP_URL`。
 
+### 1.1 线上对齐复核（2026-12-17，实测）
+
+| 项 | 2026-12-17 实测 |
+|------|------|
+| 主机 / OS / 内核 | `feishu-sdk-server-securetrans` / `10.10.30.114`（ens35，/24） / Rocky 8.10 / `4.18.0-553.el8_10.x86_64` |
+| systemd | `securetrans-notify` active(running) since 2026-11-27 23:32:32 CST，`NRestarts=0`，MainPID 2084521 |
+| 监听 | `10.10.30.114:8090`（唯一业务监听）+ `0.0.0.0:22 sshd`；**8080 无监听**（旧 CICD `feishu-api` 已退役，`/opt/feishu-cicd` 仅遗留目录） |
+| `/health` | `{"status":"ok","version":"0.2.2","app_configured":true,"app_id_masked":"cli_ab****1d0e","token_configured":true,"contact_readable":true,"allow_cidrs":["10.10.30.8/32"]}` |
+| 代码 / 单元 sha256 | `notify_app.py` `587a474dbeb45099d0bb488904c4fe6912d4989824ae77cfd1a7d61cdefec244`（20089B）；`securetrans-notify.service` `168a17845cca73f118e8df258d8eb292ac78a930e49f6d99459b5a053f40e5f9` |
+| 关键依赖 | `lark-oapi==1.7.3`、`fastapi==0.141.1`、`uvicorn==0.53.0`、`httpx==0.28.1`、`pydantic==2.13.5`（venv 3.11.7；系统 python3 为 3.6.8，服务只用 venv） |
+| 审计文件 | `/var/lib/securetrans-notify/notify.jsonl` 60,691B（截至 2026-12-16 11:01，累计 100 条，全部成功） |
+| 出网 | `open.feishu.cn:443` TCP 0.02s |
+| 配置三方一致 | 网关 `.env` 9 键 ↔ 生产 `.env FEISHU_*` 9 键 ↔ 生产 SQLite `feishu_config` 9 键：App ID / host / port / path / url / 超时 / 入口 URL / 预共享 token 全部一致（token `len=42 sha16=d02b7125ddff5002`；App Secret `len=32 sha16=8d49d926076fc512`，仅网关持有） |
+
+
 ---
 
 ## 2. 飞书 SDK 版本快照（可定位、可回退）

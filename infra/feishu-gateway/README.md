@@ -1,7 +1,7 @@
 # SecureTrans 飞书通知网关（feishu-gateway）
 
 > 归属：ADR-051（通知独立旁路、失败不阻塞业务）、ADR-052（关键机零出网 + 专用单向通知网关）。
-> 运行机：`feishu-sdk-server-securetrans`（内网 `10.10.30.114`），与 CICD 的 `feishu-api:8080` **完全分离**。
+> 运行机：`feishu-sdk-server-securetrans`（内网 `10.10.30.114`），独立 systemd 服务 `securetrans-notify`、独立 venv 与独立端口 `8090`（历史 CICD `feishu-api:8080` 已退役，当前 8080 无监听）。
 
 ## 职责边界（硬约束）
 
@@ -23,7 +23,7 @@
 ```
 /opt/securetrans-notify/
 ├── srv/notify_app.py
-├── venv/            # 复制自 /opt/feishu-cicd/venv（出网只放行 open.feishu.cn:443，pip 无法在线装包）
+├── venv/            # 独立 venv（Python 3.11.7；出网只放行 open.feishu.cn:443，pip 无法在线装包；快照见 docs/19）
 └── .env             # 600，含 App ID/Secret 与预共享 token
 /var/lib/securetrans-notify/notify.jsonl   # 审计（收件人已脱敏）
 /var/log/securetrans-notify.log / .err.log
@@ -51,7 +51,7 @@ bash deploy-gateway.sh
 ### `GET /health`
 
 ```json
-{"status":"ok","service":"securetrans-notify","version":"0.1.0",
+{"status":"ok","service":"securetrans-notify","version":"0.2.2",
  "app_configured":true,"token_configured":true,"uptime_sec":123,"allow_cidrs":[]}
 ```
 
@@ -111,7 +111,7 @@ bash deploy-gateway.sh
 - 状态：`systemctl status securetrans-notify`
 - 日志：`journalctl -u securetrans-notify -n 50 --no-pager`、`/var/log/securetrans-notify.err.log`
 - 审计：`tail -f /var/lib/securetrans-notify/notify.jsonl`（只记元数据，收件人均已掩码）
-- Token 轮换：改 `NOTIFY_TOKEN` 生成新值 → 更新 `/opt/securetrans-notify/.env` 与 SecureTrans `.env` → 两边同时 `systemctl restart`
+- Token 轮换：改 `FEISHU_NOTIFY_TOKEN` 生成新值 → 更新 `/opt/securetrans-notify/.env` 与 SecureTrans `.env`（或配置页“预共享 token”）→ 网关 `systemctl restart`；业务侧运行期读取，无需重启容器
 - 端口：`NOTIFY_PORT` 默认 8090；绑定地址 `NOTIFY_BIND` 默认取本机首张网卡 IP（不写死）
 - 来源白名单：`NOTIFY_ALLOW_CIDRS`（fail-closed，空值 = 拒绝全部来源）；改后 `systemctl restart securetrans-notify`，
   用 `GET /health` 的 `allow_cidrs` 字段确认已生效
