@@ -134,7 +134,7 @@ AI 执行中识别到 L3 倾向必须停下请求决策，commit 携带级别标
 ## B1 项目概况
 
 - **项目**：SecureTrans — 轻量级跨网文件审批摆渡系统（内网提交/审批 → 外网下载）
-- **阶段/版本**：Release（v2.7.7，生产 APP_STAGE=release；版本号单一来源 `src/app.py` APP_VERSION，前端 index.html 同步）
+- **阶段/版本**：Release（v2.7.8，生产 APP_STAGE=release；版本号单一来源 `src/app.py` APP_VERSION，前端 index.html 同步）
 - **环境现状（2026-11-28，ADR-057）**：**只保留生产环境**+通知网关+开发机；WSL 测试域、Gitea act_runner、GitLab 实验线均已拆除，不再重建
 - **技术栈**：Flask 3.0 + Flask-Login + SQLite + os.rename 0拷贝；Python 3.12 venv
 - **架构**：后端单文件 `src/app.py`，前端单页 `src/static/index.html`（i18n 双语）
@@ -164,9 +164,9 @@ AI 执行中识别到 L3 倾向必须停下请求决策，commit 携带级别标
 | 迭代小结 | docs/07-psf-sprintN-retrospective.md | 每个 Sprint 结束 |
 | 部署指南（唯一） | docs/DEPLOY.md | 部署流程变更时 |
 | 复盘总结 | docs/12-project-retrospective.md | 阶段里程碑 |
-| 版本结果汇总（v1.5.0→v2.7.7 全量） | docs/17-version-summary.md | 每次版本发布后更新 |
+| 版本结果汇总（v1.5.0→v2.7.8 全量） | docs/17-version-summary.md | 每次版本发布后更新 |
 | PSF 阶段 Scrum 复盘（Inspect & Adapt 标准版） | docs/18-psf-retrospective.md | 阶段里程碑 |
-| GitHub 流水线（现行唯一自动化通道，v2.7.7） | docs/14-github-migration.md | CI-TDD（GitHub-hosted）+ RELEASE（云端构建 5 类 7 个资产 + GHCR 镜像）+ CD-SIM（云端容器仿真+数据洁净门禁）；Gitea Actions 已退役（ADR-057） |
+| GitHub 流水线（现行唯一自动化通道，v2.7.8） | docs/14-github-migration.md | CI-TDD（GitHub-hosted）+ RELEASE（云端构建 5 类 7 个资产 + GHCR 镜像）+ CD-SIM（云端容器仿真+数据洁净门禁）；Gitea Actions 已退役（ADR-057） |
 | 跨平台 CICD 指南（对比+模板+入门） | docs/CICD.md | Gitea/GitHub 现行配置 + GitLab 通用参考（GitLab 测试域已删除）；workflow 模板、宿主 docker 与 Git 服务器关系图、快速入门路径 |
 
 **文档原则**：聚焦关键内容；文件名不含版本号（版本写文档内，关键变更用 git tag）；
@@ -211,6 +211,8 @@ ADR 三段式（背景/决策/落点）；README/AGENTS/DEPLOY 三处同步。
 - **ADR-057 测试域拆除与流水线收敛（2026-11-28，强制）**：只保留生产环境；WSL `rocky10-ci`、Gitea `act_runner`、GitLab 10.10.30.9 测试仓（含 `.gitlab-ci.yml`/`.gitlab/`/docs/15）全部拆除；Git 权威=Gitea `opencodegit/SecureTrans`（旧账号 `openwrtadmin` 注销，路径全量替换）；唯一自动化流水线=GitHub Actions（CI-TDD/RELEASE/CD-SIM），Gitea 只作代码权威与 Release 存档（`release.ps1` 同步）；**生产机零出网、无基座镜像/wheelhouse，禁止在产机构建镜像**（HTTP 实测 ghcr 不可达），镜像=GitHub 云端 build→GHCR，离线用 Release `image.tar.gz`（v2.7.7 已补齐，ADR-058）；生产自动化只允许只读冒烟
 - **ADR-058 Release 第 5 资产 image.tar.gz 恢复（2026-11-28，v2.7.7，强制）**：GitHub `release.yml` 在 docker build 后 `docker save | gzip -9` 产出 `securetrans-<ver>-image.tar.gz`（+md5+sha256），发布资产 4→7，命名沿用 ADR-041 精确匹配；生产通道=资产 scp → `sha256sum -c` → `podman load` → `podman run`（保留 `--env-file`/`TZ`/`SECURETRANS_DATA`/`NAS_ROOT`/`PATH`/`--user`）→ 只读冒烟 11/11；GHCR 保留在线分发，两者同源同 tag；生产机零出网禁止 build。v2.7.7 实证：GitHub Release id 461281228 七资产全绿，生产 `localhost/securetrans:v2.7.7` 运行，镜像 tag 与代码版本首次对齐
 - **ADR-055 飞书 App Secret 受控下发 + 部门补全（2026-11-27，强制）**：Secret 仍只存网关 `.env`（600）；网关新增 `POST /admin/secret`（白名单 IP + 预共享 token，**先验凭据再原子写 .env 并热重建客户端**）；业务侧 `POST /api/admin/feishu-config/secret` 只做内存转发、**不落库/不落盘/不回显**，审计仅记动作（`push_feishu_secret`，无密钥正文）；`deploy-gateway.sh` 支持 `--secret-file` 且升级沿用本机 `.env`（无需重输、不依赖 AI）；待审批通知由网关查飞书通讯录补“提交人部门 + 请部门负责人审批”（缺权限自动省略、不阻塞）；`/health` 增 `app_id_masked/contact_readable`；测试基线 496→**510**（组 28，13 项）。
+- **ADR-059 APScheduler 定时任务修复 + 单实例锁（2026-12-17，v2.7.8，强制）**：APScheduler 后台线程无 Flask app context，任务函数必须经 `_run_in_app_context` 包装（`with app.app_context()`）才能调用 `get_db()`；`start_scheduler()` 先用 `_acquire_scheduler_lock()` 在 `/data/.scheduler.lock` 上 `fcntl.flock(LOCK_EX|LOCK_NB)` 抢锁，gunicorn 多 worker 只有持锁者启动调度器，持锁进程退出内核自动释放（不配 `--max-requests`）；job 显式 id（`cleanup_expired_files`/`cleanup_abandoned_temp`）；测试=
+组 29（隔离子进程+真实线程），基线 510→**518**；生产积压不手动补跑，等 02:00/02:10 自动执行。
 - **ADR-050 CICD Workflow 组织方式（2026-09-16 复盘，方法论）**：总分式（入口+明细：Gitea/GitHub workflows 多文件、GitLab .gitlab-ci.yml 入口+include local 三文件）vs 单文件——总分式优势=触发即作用域/权限最小化（secret 最小作用域）/失败隔离/跨平台迁移（workflow 薄壳+infra/*.sh）；代价=artifacts 传值/配置复制漂移/新手需懂触发矩阵；单文件适用=纯 CI 单平台线性项目；本项目保持总分式（ADR-037/041 佐证）；docs/CICD.md §2.1 已同步；**GitLab 根文件=平台硬性机制**（.gitlab-ci.yml 必须留根目录，GitLab 不扫描 .gitlab/，删根文件则流水线完全不执行；根文件=总入口 include 明细，非冗余）
 - **ADR-040 v2.7.0 落点（运行稳定性）**：WSL（rocky10-ci）systemd 非 PID1、被 Microsoft init 空闲终止机制周期关闭（官方 15s 终止超时；需活跃子进程），连带杀死 act_runner systemd service。修复双保险=Windows 计划任务无窗口 VBS 保活（每分钟 wsl sleep 45，规避 ADR-021 弹窗）+ act_runner 脱离 systemd 改 nohup 直跑（WSL init 直接子进程）；故障 job 幂等 rerun 恢复
 - **ADR-039 v2.7.0 决策（架构修订，RC 启动）**：kaniko 废弃（v1.23.2/v1.24.0 在本地宿主构建 Debian apt postinst 报 GLIBC_2.38 失败、--use-new-run 卡死）→ Gitea release job 容器内 docker-ce-cli + act_runner `container.options: -v /var/run/docker.sock:/var/run/docker.sock` 挂载宿主 socket → 本地 WSL docker daemon 构建（runc 完整隔离，可信代码模型）；WSL 测试宿主重建为真实 Rocky 10.1（rocky10-ci，glibc 2.39，旧 rocky10-st 保留回滚）；**v2.7.0 阶段 = rc（Release Candidate）**，生产 .env APP_STAGE=rc
@@ -236,7 +238,7 @@ Sprint 周期 2周→1周→1-2天，以协同效率为准演进（人审核是�
 
 ## B6 测试规范
 
-- **全量 TDD**：`tests/test_api.py`（510 项，标准库 urllib 无额外依赖）；**必须在项目根执行** `python tests/test_api.py`
+- **全量 TDD**：`tests/test_api.py`（518 项，标准库 urllib 无额外依赖）；**必须在项目根执行** `python tests/test_api.py`
   （`src/.env` 的 `NAS_ROOT=./nas`、`SECURETRANS_DATA=./data` 是相对路径，按进程 CWD 解析；在 `tests/` 目录下运行会指向 `tests/nas` 而断言错位）
 - **部署验证**：`infra/verify.sh`（BASE_URL 自适应 .env HOST/PORT；admin 凭据自动取 RESET_PASSWORD，
   手工改密后 `VERIFY_ADMIN_PASS=<密码> bash infra/verify.sh`）

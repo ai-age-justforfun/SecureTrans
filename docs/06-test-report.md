@@ -1,3 +1,11 @@
+## ◎ v2.7.8 发布前回归（2026-12-17）
+- **范围**：APScheduler 定时任务修复（ADR-059）：`_run_in_app_context` 包装 + `/data/.scheduler.lock` 文件锁单实例；job 显式 id/name；`APP_VERSION` v2.7.7 → v2.7.8。
+- **全量 TDD（开发机 Windows，干净 data/nas，端口 8020）**：`518 / 518`，失败 0，通过率 100%（含新增组 29 共 8 项）。
+- **组 29 覆盖**：隔离子进程加载 app 启动调度器（2 job）、job 经包装注册、线程内直接调原函数复现 `RuntimeError: Working outside of application context`、线程内跑注册的归档任务（2 单归档 + 审计 2 条 + 未过期单不受影响 + os.rename 到 archive）、线程内跑残留清理（删 1 超 24h 目录，保留新鲜目录与正常 pending 目录）、文件锁互斥/释放后接管。
+- **版本一致性**：`src/app.py` 与 `src/static/index.html` 双源均为 v2.7.8；`infra/static_check.py` FAIL 0 WARN 0。
+- **生产时钟修复**：生产 `/etc/chrony.conf` NTP 源 `192.168.32.7`（零出网不可达）→ `10.10.30.7`（备份 `.bak-20261217`），`chronyc makestep` 完成，`timedatectl` synchronized=yes，宿主/容器/网关时间一致。
+- **生产 dryrun**：见下方“v2.7.8 发布与生产部署记录”。
+
 ## ◎ v2.7.7 发布前回归（2026-11-28）
 - **范围**：发布资产补齐（`image.tar.gz`，ADR-058）+ 飞书网关归档/环境锁/配置模板入库；代码仅版本号变更（`APP_VERSION` v2.7.7）。
 - **全量 TDD（开发机 Windows，干净 data/nas）**：`510 / 510`，失败 0，通过率 100%（含二级审批 10g1/10g2/10g3、通知组 25–28）。

@@ -51,3 +51,4 @@
 | D6 | `approved` 长期未下载单依赖有效期归档 | 存储缓慢增长 | 观察期后核对 11 单历史待下载单的归档情况 |
 | D7 | ~~Release 缺 `image.tar.gz` 离线镜像资产~~ | — | **已关闭（v2.7.7，2026-11-28）**：`release.yml` 产出 `securetrans-<ver>-image.tar.gz` + md5/sha256 并入 Release（7 资产）；生产 `podman load` 实跑通过（ADR-058） |
 | D8 | ~~旧仓库路径 `openwrtadmin/SecureTrans`~~ | — | **已关闭（2026-11-28）**：`.gitea/workflows` 删除，`infra/ci_test.sh`/`release.ps1`/docs 全量替换为 `opencodegit/SecureTrans`（ADR-057） |
+| D9 | ~~APScheduler 定时任务每天报 `Working outside of application context`（从未成功执行）~~ | — | **已关闭（v2.7.8，2026-12-17）**：`_run_in_app_context` 包装 + `/data/.scheduler.lock` 文件锁单实例（ADR-059）；待次日 02:00 自动跑后观察日志与审计增量 |

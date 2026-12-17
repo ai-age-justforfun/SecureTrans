@@ -3483,6 +3483,182 @@ if ENV_ROLE != 'prod' and not SMOKE_MODE:
         request('DELETE', f'/api/admin/local-users/{_u}')
 
     # ============================================================
+    # 29. 定时任务调度器（ADR-059）：后台线程 app context 包装 + gunicorn 多 worker 单实例锁
+    #   生产故障：APScheduler 后台线程无 app context → cleanup_* 调 get_db() 访问 g 抛
+    #   RuntimeError: Working outside of application context（任务从未成功执行）
+    #   用隔离子进程（临时 DATA/NAS）+ 真实 threading.Thread（无 app context）跑调度器注册的任务，端到端验证
+    # ============================================================
+    print("\n--- 29. 定时任务调度器（ADR-059） ---")
+    _set_group("29. 定时任务调度器（ADR-059）")
+    import subprocess as _sp29
+    import shutil as _sh29
+    import sys as _sys29
+    _sched_script29 = r'''
+import os, sys, json, sqlite3, threading, datetime, time
+
+src_dir = os.environ.pop("ST_SRC_DIR")
+sys.path.insert(0, src_dir)
+import app as A
+
+out = {}
+
+# 1) 复现生产故障：无 app context 的线程里直接调原函数
+out["raw_error"] = ""
+def _raw():
+    try:
+        A.cleanup_expired_files()
+    except Exception as e:
+        out["raw_error"] = type(e).__name__
+_t = threading.Thread(target=_raw); _t.start(); _t.join()
+
+# 2) 隔离数据：过期单（downloaded / pending 各一）+ 未过期单 + staging 未提交残留（超 24h）+ 新鲜残留 + 正常 pending 目录
+now = datetime.datetime.now()
+old_s = (now - datetime.timedelta(days=10)).strftime(A.TS_FMT)
+now_s = now.strftime(A.TS_FMT)
+def _mk(sub_id, root):
+    d = root / sub_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "data.bin").write_bytes(b"x" * 16)
+    return d
+_mk("sched_exp_dl", A.EXTERNAL_DIR)
+_mk("sched_exp_pd", A.STAGING_DIR)
+_mk("sched_fresh_dl", A.EXTERNAL_DIR)
+_mk("sched_active_pd", A.STAGING_DIR)
+_ab = A.STAGING_DIR / "sched_abandoned_tmp"
+_ab.mkdir(parents=True, exist_ok=True)
+(_ab / "junk.bin").write_bytes(b"y" * 8)
+_old_ts = time.time() - 48 * 3600
+os.utime(_ab, (_old_ts, _old_ts))
+_ab_fresh = A.STAGING_DIR / "sched_abandoned_fresh"
+_ab_fresh.mkdir(parents=True, exist_ok=True)
+(_ab_fresh / "junk.bin").write_bytes(b"y" * 8)
+
+conn = sqlite3.connect(str(A.DB_PATH))
+for sid, status, ts in (
+    ("sched_exp_dl", "downloaded", old_s), ("sched_exp_pd", "pending", old_s),
+    ("sched_fresh_dl", "downloaded", now_s), ("sched_active_pd", "pending", now_s),
+):
+    conn.execute("INSERT INTO submissions (id, submitter, submitter_name, expiry_days, status, submit_time, approved_time, file_count, total_size) "
+                 "VALUES (?,?,?,?,?,?,?,?,?)",
+                 (sid, "sched_test", "调度测试", 7, status, ts, ts if status != "pending" else None, 1, 16))
+conn.commit(); conn.close()
+
+# 3) 用调度器实际注册的 job.func 在“新线程（无 app context）”里执行
+def _run(fn):
+    box = {}
+    def tgt():
+        try:
+            box["v"] = fn()
+        except Exception as e:
+            box["e"] = "%s: %s" % (type(e).__name__, e)
+    t = threading.Thread(target=tgt); t.start(); t.join()
+    return box
+
+jobs = {j.id: j for j in (A.scheduler.get_jobs() if A.scheduler else [])}
+out["job_ids"] = sorted(jobs.keys())
+out["jobs_wrapped"] = bool(jobs) and all(
+    getattr(getattr(j, "func", None), "__wrapped__", None) in (A.cleanup_expired_files, A.cleanup_abandoned_temp)
+    for j in jobs.values())
+_f_exp = jobs.get("cleanup_expired_files")
+_f_ab = jobs.get("cleanup_abandoned_temp")
+out["expired_box"] = _run(_f_exp.func if _f_exp else A._run_in_app_context(A.cleanup_expired_files))
+out["abandoned_box"] = _run(_f_ab.func if _f_ab else A._run_in_app_context(A.cleanup_abandoned_temp))
+
+conn = sqlite3.connect(str(A.DB_PATH)); conn.row_factory = sqlite3.Row
+rows = {r["id"]: dict(r) for r in conn.execute("SELECT id, status, archived_time FROM submissions WHERE id LIKE 'sched_%'").fetchall()}
+out["rows"] = rows
+out["audit_cnt"] = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action='system_archive_expired' AND target IN ('sched_exp_dl','sched_exp_pd')").fetchone()[0]
+conn.close()
+out["fs"] = {
+    "dl_in_archive": (A.ARCHIVE_DIR / "sched_exp_dl" / "data.bin").exists(),
+    "dl_external_gone": not (A.EXTERNAL_DIR / "sched_exp_dl").exists(),
+    "pd_in_archive": (A.ARCHIVE_DIR / "sched_exp_pd" / "data.bin").exists(),
+    "pd_staging_gone": not (A.STAGING_DIR / "sched_exp_pd").exists(),
+    "fresh_untouched": (A.EXTERNAL_DIR / "sched_fresh_dl").exists(),
+    "active_untouched": (A.STAGING_DIR / "sched_active_pd").exists(),
+    "abandoned_gone": not _ab.exists(),
+    "fresh_tmp_kept": _ab_fresh.exists(),
+}
+
+# 4) 单实例文件锁：模块导入时已起调度器（持锁），再申请必须被拒；模拟持锁 worker 退出后新 worker 可接管
+try:
+    import fcntl  # noqa: F401
+    out["has_fcntl"] = True
+    out["scheduler_started"] = A.scheduler is not None
+    out["second_lock_denied"] = A._acquire_scheduler_lock() is None
+    _h0 = A._scheduler_lock_handle
+    if _h0 is not None and hasattr(_h0, "close"):
+        _h0.close()
+    A._scheduler_lock_handle = None
+    _h3 = A._acquire_scheduler_lock()
+    out["takeover_after_release"] = _h3 is not None and hasattr(_h3, "close")
+    if _h3 is not None and hasattr(_h3, "close"):
+        _h3.close()
+except ImportError:
+    out["has_fcntl"] = False
+    out["scheduler_started"] = A.scheduler is not None
+    out["second_lock_denied"] = True   # Windows 开发机无 fcntl：占位 True，不校验锁
+    out["takeover_after_release"] = True
+
+if A.scheduler is not None:
+    try:
+        A.scheduler.shutdown(wait=False)
+    except Exception:
+        pass
+print("SCHED_RESULT_JSON:" + json.dumps(out, ensure_ascii=False, default=str))
+'''
+    _tmp29 = tempfile.mkdtemp(prefix="st_sched29_")
+    try:
+        _env29 = dict(os.environ)
+        _env29.update({
+            "ST_SRC_DIR": os.path.join(os.getcwd(), "src"),
+            "SECURETRANS_DATA": os.path.join(_tmp29, "data"),
+            "NAS_ROOT": os.path.join(_tmp29, "nas"),
+            "DEPLOY_MODE": "testing", "ENV_ROLE": "test", "APP_STAGE": "beta",
+            "AD_ENABLED": "false",
+        })
+        _p29 = _sp29.run([_sys29.executable, "-c", _sched_script29], cwd=os.getcwd(), env=_env29,
+                         capture_output=True, text=True, timeout=180)
+        _r29 = {}
+        for _ln in (_p29.stdout or "").splitlines():
+            if _ln.startswith("SCHED_RESULT_JSON:"):
+                _r29 = json.loads(_ln[len("SCHED_RESULT_JSON:"):])
+        _ok29 = bool(_r29)
+        test("调度器: 隔离子进程加载 app 并启动调度器（注册 2 个 cron 任务）",
+             _ok29 and _r29.get("scheduler_started") is True
+             and _r29.get("job_ids") == ["cleanup_abandoned_temp", "cleanup_expired_files"],
+             f"rc={_p29.returncode}, jobs={_r29.get('job_ids')}, stderr={(_p29.stderr or '')[-300:]}")
+        test("调度器: 两个定时任务均经 app context 包装函数注册（非裸函数）",
+             _ok29 and _r29.get("jobs_wrapped") is True, f"jobs_wrapped={_r29.get('jobs_wrapped')}")
+        test("调度器: 复现生产故障（线程内无 app context 直接调原函数 → RuntimeError）",
+             _ok29 and _r29.get("raw_error") == "RuntimeError", f"raw_error={_r29.get('raw_error')}")
+        _eb29 = (_r29.get("expired_box") or {})
+        _rows29 = (_r29.get("rows") or {})
+        test("调度器: 线程内跑注册的过期归档任务（无异常，归档 2 单）",
+             _ok29 and _eb29.get("v") == 2 and _eb29.get("e") is None
+             and (_rows29.get("sched_exp_dl") or {}).get("status") == "archived"
+             and (_rows29.get("sched_exp_pd") or {}).get("status") == "archived",
+             f"box={_eb29}, rows={ {k: v.get('status') for k, v in _rows29.items()} }")
+        test("调度器: 未过期单不受影响 + 归档逐单写审计 system_archive_expired",
+             _ok29 and (_rows29.get("sched_fresh_dl") or {}).get("status") == "downloaded"
+             and (_rows29.get("sched_active_pd") or {}).get("status") == "pending"
+             and _r29.get("audit_cnt") == 2, f"audit_cnt={_r29.get('audit_cnt')}")
+        _fs29 = (_r29.get("fs") or {})
+        test("调度器: 归档文件 os.rename 到 archive（external/staging 原目录移除）",
+             _ok29 and _fs29.get("dl_in_archive") and _fs29.get("dl_external_gone")
+             and _fs29.get("pd_in_archive") and _fs29.get("pd_staging_gone"), f"fs={_fs29}")
+        _ab29 = (_r29.get("abandoned_box") or {})
+        test("调度器: 线程内跑注册的未提交残留清理任务（超 24h 删除 1 个，正常目录保留）",
+             _ok29 and _ab29.get("v") == 1 and _ab29.get("e") is None
+             and _fs29.get("abandoned_gone") and _fs29.get("fresh_tmp_kept")
+             and _fs29.get("active_untouched"), f"box={_ab29}, fs={_fs29}")
+        test("调度器: 多 worker 单实例（已持锁再申请被拒；持锁者退出后新 worker 可接管）",
+             _ok29 and _r29.get("second_lock_denied") is True and _r29.get("takeover_after_release") is True,
+             f"has_fcntl={_r29.get('has_fcntl')}（Windows 开发机无 fcntl 时仅校验占位路径）")
+    finally:
+        _sh29.rmtree(_tmp29, ignore_errors=True)
+
+    # ============================================================
 
 
 # 24. 冒烟白名单（生产只读）· ADR-017

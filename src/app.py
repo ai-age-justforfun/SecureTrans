@@ -62,7 +62,7 @@ STATIC_DIR = BASE_DIR / "static"
 
 # 统一时间格式（now_str 与解析共用，避免多处不一致）
 TS_FMT = "%Y-%m-%d %H:%M:%S"
-APP_VERSION = "v2.7.7"  # 系统版本号（唯一来源，与前端 APP_VERSION 一致）
+APP_VERSION = "v2.7.8"  # 系统版本号（唯一来源，与前端 APP_VERSION 一致）
 # 发布阶段（.env APP_STAGE 可配）：alpha=自测 / beta=内部测试 / rtm=内部使用 / release=正式发布
 # 显示为 vX.Y.Z-<stage>，用于页面/健康检查标识当前交付阶段
 APP_STAGE = os.getenv("APP_STAGE", "alpha").strip().lower()
@@ -1434,19 +1434,64 @@ def cleanup_abandoned_temp():
         logger.info("未提交临时目录清理完成，共 %d 个", cleaned)
     return cleaned
 
+# 定时任务调度器（ADR-059）：
+# 1) APScheduler 任务在后台线程执行，没有 Flask 请求/应用上下文；cleanup_* 内部经 get_db() 访问 g，
+#    必须先包一层 app.app_context()，否则每次触发都抛 RuntimeError: Working outside of application context
+# 2) gunicorn -w N 每个 worker 导入模块时都会执行 start_scheduler()：用文件锁（fcntl.flock 非阻塞）
+#    保证全机只有一个 worker 真正启动调度器（持锁进程退出/被杀时内核自动释放锁，重启后的新 worker 自动接管）
+SCHEDULER_LOCK_PATH = DATA_DIR / ".scheduler.lock"
+
+def _run_in_app_context(func):
+    """把任务函数包成“在 Flask app context 内执行”（供 APScheduler 后台线程调用）"""
+    @wraps(func)
+    def job():
+        with app.app_context():
+            return func()
+    return job
+
+def _acquire_scheduler_lock():
+    """尝试获取调度器单实例文件锁（非阻塞）。拿到返回需保留的文件句柄（保持持锁）；没拿到返回 None。
+    非 POSIX 平台（Windows 开发机，无 fcntl）返回 True 占位（单进程，无需跨进程互斥）。"""
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fh = open(SCHEDULER_LOCK_PATH, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+_scheduler_lock_handle = None  # 模块级：持锁期间必须保留句柄，进程退出才释放
+
 def start_scheduler():
-    """启动定时任务（APScheduler），每天凌晨清理过期文件 + 未提交临时文件"""
+    """启动定时任务（APScheduler），每天凌晨清理过期文件 + 未提交临时文件。
+
+    - 任务函数统一经 _run_in_app_context 包装（后台线程无 app context，见 ADR-059）
+    - 文件锁单实例：gunicorn 多 worker 只有持锁的那个起调度器，其余跳过
+    """
+    global _scheduler_lock_handle
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
-        scheduler = BackgroundScheduler()
-        scheduler.add_job(cleanup_expired_files, "cron", hour=2, minute=0)
-        scheduler.add_job(cleanup_abandoned_temp, "cron", hour=2, minute=10)
-        scheduler.start()
-        logger.info("定时任务已启动：每天凌晨 2 点清理过期文件与未提交临时文件")
-        return scheduler
     except ImportError:
         logger.warning("APScheduler 未安装，过期清理需手动调用或配置系统 Cron")
         return None
+    lock = _acquire_scheduler_lock()
+    if not lock:
+        logger.info("定时任务跳过：本进程未取得调度器文件锁（其他 worker 已持有，单实例运行）")
+        return None
+    _scheduler_lock_handle = lock
+    scheduler = BackgroundScheduler()
+    scheduler.add_job(_run_in_app_context(cleanup_expired_files), "cron", hour=2, minute=0,
+                      id="cleanup_expired_files", name="每天02:00 归档过期提交单")
+    scheduler.add_job(_run_in_app_context(cleanup_abandoned_temp), "cron", hour=2, minute=10,
+                      id="cleanup_abandoned_temp", name="每天02:10 清理未提交临时文件")
+    scheduler.start()
+    logger.info("定时任务已启动：每天凌晨 2 点清理过期文件与未提交临时文件")
+    return scheduler
 
 # ============================================================
 # 路由：页面

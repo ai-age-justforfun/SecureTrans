@@ -1,12 +1,13 @@
 # SecureTrans 部署指南
 
-> 版本：v2.7.7 | 日期：2026-11-28（**容器形态为默认**，ADR-043/056/058）
+> 版本：v2.7.8 | 日期：2026-12-17（**容器形态为默认**，ADR-043/056/058/059）
 > **生产现状速览**：Rocky 8.10 / 10.10.30.8 / podman 容器 `securetrans-docker`（8000）
 > 数据卷：`/opt/securetrans/data:/data`、`/mnt/nas/securetrans:/nas`；`--user <数据属主 uid:gid>`
 > 必备环境：`-e TZ=Asia/Shanghai`、`-e SECURETRANS_DATA=/data`、`-e NAS_ROOT=/nas`、`-e PATH=/venv/bin:...`、`--env-file .env`
 > 发布门禁：`bash infra/smoke.sh http://10.10.30.8:8000` 必须 **11/11 exit 0**（ADR-053）；凭据取 `.env RESET_PASSWORD`（改密用 `VERIFY_ADMIN_PASS`）
 > 飞书通知网关：`10.10.30.114:8090`（systemd `securetrans-notify`，升级 `infra/feishu-gateway/deploy-gateway.sh --secret-file ...`，沿用本机 .env）
-> 时间口径：宿主与容器均 `Asia/Shanghai`；容器不设 `TZ` 会显示 UTC（已修复）
+> 时间口径：宿主与容器均 `Asia/Shanghai`；容器不设 `TZ` 会显示 UTC（已修复）；生产机 NTP 源统一 `10.10.30.7`（`/etc/chrony.conf`，2026-12-17 由不可达的 `192.168.32.7` 改，改后 `systemctl restart chronyd && chronyc makestep`）
+> 定时任务（v2.7.8，ADR-059）：APScheduler 每天 02:00 归档过期提交单 / 02:10 清理未提交残留；任务函数经 app context 包装，`/data/.scheduler.lock` 文件锁保证 gunicorn 多 worker 单实例；验证=次日看日志“超时清理完成/未提交临时目录清理完成” + 审计 `system_archive_expired` 增量 + `/nas/staging` 残留清零；注意：容器重建后锁文件保留在数据卷，旧容器停止即释放
 > 旧版说明（v2.3.7 | 2026-09-11）（+ADR-023 文件名安全清理/AD 改密前端拦截）（ADR-017 测试/生产隔离 + ADR-018 CI/CD 分层 + ADR-019 CI 容器隔离与静态门禁）
 > 唯一部署文档：**现行只有生产环境**（10.10.30.8，容器形态）；开发机可跑 `DEPLOY_MODE=testing` 自测，代码完全复用（ADR-057）
 > 构建口径：**生产机零出网、无基座镜像/wheelhouse，禁止在产机构建镜像**；镜像来自 GitHub 云端构建（GHCR）或 Release `image.tar.gz` → `podman load`

@@ -892,3 +892,12 @@ ohup act_runner daemon --config /opt/securetrans/config.yaml > /var/log/securetr
 - **代价与约束**：失去"Gitea tag 即自动 Release+CD"的本地闭环，发布流程变为「打 tag → GitHub 云 CI/Release → 同步 Gitea Release → 资产 scp → `podman load` → 冒烟」，生产变更由人（AI 辅助）执行，属 HITL。门禁逻辑仍全部在 `infra/*.sh`（平台无关），换平台不改门禁。
 - **落点（2026-11-28）**：删除 `.gitlab-ci.yml`、`.gitlab/workflows/*`、`.gitea/workflows/*`、`docs/15-gitlab-cicd.md`、`infra/ci-runner.md`；`openwrtadmin` → `opencodegit`（`infra/ci_test.sh`、`infra/release.ps1`、docs/CICD、docs/DEPLOY、README）；README/AGENTS/PRD 现状段落、DEPLOY 现状速览、CICD 指南定位、docs/13 D7/D8、docs/14、docs/05、docs/08 同步；docs/13 D7（镜像离线资产）保留、D8（旧仓路径）关闭。
 
+### ADR-059：APScheduler 定时任务 app context 缺失修复 + gunicorn 多 worker 单实例锁（2026-12-17，强制，v2.7.8）
+- **背景**：生产容器（gunicorn `-w 2`）自上线起每天 02:00/02:10 日志报 `RuntimeError: Working outside of application context`（累计 76 次），审计 `system_archive_expired`=0、过期提交单从未自动归档（活跃 381 单中 372 单已过期可归档），`/nas/staging` 33 个未提交残留目录未清理。根因：APScheduler 后台线程无 Flask 请求/应用上下文，`cleanup_expired_files`/`cleanup_abandoned_temp` 内部 `get_db()` 访问 `g`；且 gunicorn 每个 worker 导入模块都会执行 `start_scheduler()`，仅补 app context 仍会双实例重复执行。
+- **决策**：
+  1. 新增 `_run_in_app_context(func)`：`with app.app_context(): return func()`；两个任务以包装函数注册到调度器，业务函数本体不变（`/api/admin/cleanup-expired` 手动触发路径不受影响）。
+  2. 新增 `_acquire_scheduler_lock()`：在 `DATA_DIR/.scheduler.lock` 上 `fcntl.flock(LOCK_EX|LOCK_NB)` 非阻塞排他锁，返回的文件句柄保存在模块级 `_scheduler_lock_handle`；未拿到锁的 worker 跳过调度器（日志注明“单实例运行”）。持锁进程退出/被杀时内核自动释放锁，新 worker 启动即接管。Windows 开发机无 `fcntl` 返回占位 True（单进程）。
+  3. 两个 job 显式 `id`（`cleanup_expired_files` / `cleanup_abandoned_temp`）与中文 `name`，便于日志/巡检识别。
+  4. **不在生产手动补跑积压**：等次日凌晨 02:00/02:10 由调度器按生产权限自然执行；部署前用新镜像在沙箱数据（临时 data/nas 目录、合成过期单与残留目录）以容器同用户 `973:972`、同代码路径（`import app` → 调度器注册的包装函数 → 线程执行）做一次 dryrun，确认可跑通且不触碰生产数据。
+- **落点（v2.7.8）**：`src/app.py`（`SCHEDULER_LOCK_PATH` / `_run_in_app_context` / `_acquire_scheduler_lock` / `start_scheduler`）；`tests/test_api.py` 组 29（8 项：隔离子进程加载 app 启动调度器并注册 2 个 job、job 均经包装注册、线程内直接调原函数复现 RuntimeError、线程内跑注册任务归档 2 单并写审计、未过期单不受影响、os.rename 归档到 archive、未提交残留清理 1 个且保留新鲜/正常目录、锁互斥且释放后可接管）；测试基线 510→**518**。
+- **运维约束**：锁文件位于 `/data`（数据卷，属主 973:972 可写），不放 `/tmp`；gunicorn 不配置 `--max-requests`（worker 不周期回收；持锁 worker 若异常崩溃重启，新 worker 导入时会重新抢锁接管）。观察口径：次日 02:00/02:10 日志出现“超时清理完成 / 未提交临时目录清理完成”，审计 `system_archive_expired` 出现增量，`/nas/staging` 未提交残留清零。
