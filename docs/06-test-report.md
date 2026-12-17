@@ -774,5 +774,5 @@
 | 生产健康 | `version=v2.7.8 / stage=release / envRole=prod / status=ok / time=2026-12-17 10:12:42`；容器 `date` = `Thu Dec 17 10:12:42 CST 2026` |
 | 生产冒烟 | **11/11 通过，exit 0**（含计数门禁 `==10`） |
 | 待观察 | 次日 02:00/02:10 自动执行：日志“超时清理完成 / 未提交临时目录清理完成”，审计 `system_archive_expired` 增量（预计 372 单），`/nas/staging` 33 个未提交残留清零 |
-| Gitea 同步 | 开发机到 Gitea `10.30.50.39:3000` TCP 探测不可达；`v2.7.8` 提交/tag 与 Release 资产同步待 Gitea 可达后补（含上次 `138a8d1` 及 v2.7.7 网关资产替换） |
+| Gitea 同步 | 原 Gitea 服务器（`10.30.50.39`）SSD 物理损坏，业务已整盘迁移至 **`10.30.50.52:3000`**（账号 `opencodegit` / token 随盘保留并实测有效，本地凭据 `~/.securetrans/gitea-token.txt` 已刷新）；2026-12-17 补同步完成：main `de1348c` 与 tag `v2.7.8` 已推送，Gitea Release `v2.7.8`（id `472`）7 资产上传并回读 sha256 全部一致，v2.7.7 Release（id `442`）网关小包已替换为 0.2.2（17,108B，资产 id `212`，sha256 `243424a9…dbc2` 回读一致） |
 | 宿主 NTP | `/etc/chrony.conf` 由 `192.168.32.7` 改为 `10.10.30.7`（备份 `.bak-20261217`），`chronyc makestep` 后 synchronized=yes、offset ~0.00004s |

@@ -167,4 +167,4 @@
 
 - 重打产物 `packages/securetrans-feishu-gateway-0.2.2.tar.gz`：**17,108B**，sha256 `243424a9b8b6a32d45d5ec48cbe9dbb6b9f663dba63a776bda5cdf2d161fdbc2`（仅 README.md / ENVIRONMENT.md 文档文本更新，`notify_app.py` / unit / deploy 脚本哈希不变）。
 - 已同步到网关 `/opt/securetrans-notify/archive/`（旧包留 `.bak-20261217`，sha256 `7710badb…f371`），网关侧 sha256sum 回读一致。
-- Gitea Release v2.7.7（id 442）上的同名资产仍为旧包：**2026-12-17 开发机到 `10.30.50.39:3000` 不可达**，待可达后替换资产并回读 sha256（见 §7 旧值 15,424B / `7710badb…f371`）。
+- Gitea Release v2.7.7（id 442）上的同名资产**已替换**（2026-12-17，Gitea 迁机至 `10.30.50.52:3000` 后补同步）：新资产 id `212`、17,108B、sha256 `243424a9b8b6a32d45d5ec48cbe9dbb6b9f663dba63a776bda5cdf2d161fdbc2`，下载回读校验一致（旧值 15,424B / `7710badb…f371` 已删除）。
