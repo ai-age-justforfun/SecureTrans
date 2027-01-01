@@ -83,7 +83,7 @@ ${RUNTIME} rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 echo "[3/5] 启动容器 ${CONTAINER_NAME}（宿主端口 ${DOCKER_PORT} → 容器 8000）..."
 ${RUNTIME} run -d \
   --name "$CONTAINER_NAME" \
-  --restart unless-stopped \
+  --restart=always \
   -p "${DOCKER_PORT}:8000" \
   --env-file "$ENV_FILE" \
   -e HOST=0.0.0.0 -e PORT=8000 -e ENV_ROLE="$ENV_ROLE_VAL" \

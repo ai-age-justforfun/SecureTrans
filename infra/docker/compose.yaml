@@ -18,7 +18,8 @@ services:
   securetrans:
     image: securetrans:${SECURETRANS_IMAGE_TAG:-latest}
     container_name: securetrans-docker
-    restart: unless-stopped
+    # 必须用 always：systemd podman-restart.service 只拉起 restart-policy=always 的容器（unless-stopped 开机不会自启）
+    restart: always
     ports:
       - "${SECURETRANS_DOCKER_PORT:-18000}:8000"
     env_file:
